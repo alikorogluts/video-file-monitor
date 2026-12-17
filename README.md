@@ -4,7 +4,9 @@ A .NET Framework 4.7.2 Windows service that compares files on disk with records 
 
 ## Review the service
 
-[Service1.cs](kontrol_revis/Service1.cs) starts the timer, reads the `data` table and compares it with the local file list. Check the timer interval, directory paths, log destination and database write path before installing the service. The insert statement needs review before enabling writes.
+[Service1.cs](kontrol_revis/Service1.cs) starts the timer, reads the `data` table and compares it with the local file list. Check the timer interval, directory paths, log destination and database write path before installing the service. Set `VIDEO_DIRECTORY` and `VIDEO_DB_CONNECTION` in the service environment. The default scan only reports missing paths in `%ProgramData%\DbControlServices\missing.log`. Grant the service account write access to that log folder.
+
+Set `VIDEO_INSERT_MISSING=1` only after verifying the schema on a test database. Inserts supply just `video_yolu` in the form `videolar\filename`. Other required columns must have defaults or be generated. Enforce a unique key on the path if multiple writers share the table and use a transactional storage engine. Restart the service after changing its environment.
 
 ## Build and validate
 

@@ -17,10 +17,7 @@ namespace kontrol_revis
     public partial class Service1 : ServiceBase
     {
         Timer timer = new Timer();
-        List<string> klasorDosyaAdlari = new List<string>();
-
-        List<string> veriTabaniDosyalar = new List<string>();
-        List<string> veriTabaniYollar = new List<string>();
+        private int scanning;
 
         public Service1()
         {
@@ -44,70 +41,63 @@ namespace kontrol_revis
 
         private void OnElapsedTime(object source, ElapsedEventArgs e)
         {
+            if (System.Threading.Interlocked.Exchange(ref scanning, 1) != 0) return;
             try
             {
-                // Dosya adlarını ve veritabanı yollarını al
-                DosyaBul(); // Klasördeki dosya adlarını alır
-                GetirVeriTabaniDosyalar(); // Veritabanındaki dosya yollarını alır
-
-                // Veritabanı bağlantısını oluştur
-                string connectionString = "";
-                using (MySqlConnection connection = new MySqlConnection(connectionString))
+                var directory = Environment.GetEnvironmentVariable("VIDEO_DIRECTORY");
+                var connectionString = Environment.GetEnvironmentVariable("VIDEO_DB_CONNECTION");
+                if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(connectionString))
                 {
-                    try
+                    WriteLog("VIDEO_DIRECTORY and VIDEO_DB_CONNECTION must be configured.");
+                    return;
+                }
+
+                bool write = Environment.GetEnvironmentVariable("VIDEO_INSERT_MISSING") == "1";
+                var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var db = new MySqlConnection(connectionString))
+                {
+                    db.Open();
+                    using (var select = new MySqlCommand("SELECT video_yolu FROM data", db))
+                    using (var rows = select.ExecuteReader())
                     {
-                        // Bağlantıyı aç
-                        connection.Open();
-                        Console.WriteLine("Veritabanına başarıyla bağlandı.");
-
-                        // Klasördeki dosyaların isimlerini döngüye al
-                        foreach (string dosyaAd in klasorDosyaAdlari)
-                        {
-                            bool dosyaVarMi = false;
-
-                            // Veritabanındaki dosya yollarını döngüye al
-                            foreach (string veriTabaniYolu in veriTabaniYollar)
-                            {
-                                // Dosya adını ve veritabanı yolunu karşılaştır
-                                if (dosyaAd == veriTabaniYolu)
-                                {
-                                    dosyaVarMi = true;
-                                    break;
-                                }
-                            }
-
-                            // Eğer dosya veritabanında yoksa ekle
-                            if (!dosyaVarMi)
-                            {
-                                // Veritabanına ekleme işlemi
-                                string query = "INSERT INTO ";
-                                var deger =0;
-                                using (MySqlCommand cmd = new MySqlCommand(query, connection))
-                                {
-                                    cmd.Parameters.AddWithValue("parametre", deger );
-                                    
-                                    cmd.ExecuteNonQuery();
-                                    Console.WriteLine($"Dosya eklendi: {dosyaAd}");
-                                }
-                            }
-                        }
+                        while (rows.Read())
+                            if (!rows.IsDBNull(0)) known.Add(rows.GetString(0));
                     }
-                    catch (Exception ex)
+
+                    var missing = Directory.EnumerateFiles(directory)
+                        .Select(file => @"videolar\" + Path.GetFileName(file))
+                        .Where(file => !known.Contains(file)).ToList();
+                    if (missing.Count == 0) return;
+                    LogEksikDosyalar(missing);
+                    if (!write) return;
+
+                    using (var transaction = db.BeginTransaction())
+                    using (var insert = new MySqlCommand(
+                        "INSERT INTO data (video_yolu) VALUES (@path)", db, transaction))
                     {
-                        Console.WriteLine($"Veritabanı işlemi sırasında bir hata oluştu: {ex.Message}");
+                        var path = insert.Parameters.Add("@path", MySqlDbType.VarChar);
+                        foreach (string file in missing)
+                        {
+                            path.Value = file;
+                            insert.ExecuteNonQuery();
+                        }
+                        transaction.Commit();
                     }
                 }
             }
             catch (Exception ex)
             {
-                // Hata yönetimi
-                WriteLog($"101 hata: {ex.Message}");
+                WriteLog("Video scan failed: " + ex.GetType().Name);
+            }
+            finally
+            {
+                System.Threading.Interlocked.Exchange(ref scanning, 0);
             }
         }
 
         private void LogEksikDosyalar(List<string> eksikDosyalar)
         {
-            string logDosyasi = @"C:\Logs\EksikDosyalarLog.txt";
+            string logDosyasi = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DbControlServices", "missing.log");
 
             // Log dizini yoksa oluştur
             string logDizin = Path.GetDirectoryName(logDosyasi);
@@ -135,75 +125,6 @@ namespace kontrol_revis
                 // Hata yönetimi
                 WriteLog($"Log dosyasına yazarken hata: {e.Message}");
             }
-        }
-
-        private void DosyaBul()
-        {
-            string klasorYolu = @"C:\xampp\htdocs\htdocs\videolar";
-            
-
-            try
-            {
-                // Belirtilen klasördeki tüm dosyaların tam yollarını al
-                string[] files = Directory.GetFiles(klasorYolu);
-
-                foreach (string filePath in files)
-                {
-                    // Tam yoldan sadece dosya adını al
-                    string fileName = Path.GetFileName(filePath);
-                    klasorDosyaAdlari.Add("videolar\\"+fileName);
-                }
-            }
-            catch (Exception e)
-            {
-                // Hata yönetimi
-                WriteLog($"Dosyaları bulurken hata: {e.Message}");
-            }
-
-            
-        }
-
-        private void GetirVeriTabaniDosyalar()
-        {
-            string connectionString = "";
-
-            // Veritabanı bağlantısını oluştur
-            using (MySqlConnection connection = new MySqlConnection(connectionString))
-            {
-                try
-                {
-                    // Bağlantıyı aç
-                    connection.Open();
-                    Console.WriteLine("Veritabanına başarıyla bağlandı.");
-
-                    // SQL sorgusu
-                    string query = "SELECT * FROM data"; // Tablo adınızı buraya yazın
-
-                    // Sorguyu çalıştır
-                    MySqlCommand cmd = new MySqlCommand(query, connection);
-                    MySqlDataReader reader = cmd.ExecuteReader();
-
-                    // Verileri oku
-                    while (reader.Read())
-                    {
-                        string veri = $"ID: {reader["id"]}, Video Yolu: {reader["video_yolu"]}";
-                        // Veriyi listeye ekle
-                        if (!veriTabaniDosyalar.Contains(veri))
-                        {
-                            veriTabaniDosyalar.Add(veri);
-                            veriTabaniYollar.Add(reader["video_yolu"].ToString());
-                        }
-
-                    }
-                    reader.Close();
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"Bir hata oluştu: {ex.Message}");
-                }
-            }
-
-          
         }
 
         private void WriteLog(string message)
